@@ -1561,6 +1561,117 @@ class TestPerformOAuthLogin:
         # Never surrendered to a declaration: the transport routes on it.
         assert request.headers["accept"] == "application/json, text/event-stream"
 
+    @pytest.mark.asyncio
+    async def test_open_handshake_probes_tools_list_for_the_challenge(
+        self, memory_keyring: _MemoryKeyring
+    ) -> None:
+        # A server may keep the initialize handshake open and guard only the
+        # operations behind it: unauthenticated initialize answers 200 and
+        # only tools/list draws the challenge. The login must probe both.
+        port = _free_port()
+        server_url = "https://mcp.example.com/mcp"
+        as_url = "https://as.example.com"
+        srv = _oauth_server(
+            name="demo", url=server_url, scopes=["read"], redirect_port=port
+        )
+
+        async def on_url(url: str) -> None:
+            qs = urllib.parse.urlparse(url).query
+            state = urllib.parse.parse_qs(qs)["state"][0]
+
+            async def fire() -> None:
+                await _send_callback(port, f"code=THE_CODE&state={state}")
+
+            asyncio.get_event_loop().create_task(fire())
+
+        probed_methods: list[str] = []
+
+        def _open_handshake_responses(_request: httpx.Request) -> httpx.Response:
+            probed_methods.append(json.loads(_request.content)["method"])
+            if len(probed_methods) == 1:
+                # The handshake is open: no challenge for ``initialize``.
+                return httpx.Response(200, json={"ok": True})
+            if len(probed_methods) == 2:
+                return httpx.Response(
+                    401,
+                    headers={
+                        "WWW-Authenticate": (
+                            "Bearer resource_metadata="
+                            '"https://mcp.example.com/.well-known/oauth-protected-resource"'
+                        )
+                    },
+                )
+            return httpx.Response(200, json={"ok": True})
+
+        async with respx.mock(assert_all_called=False) as router:
+            router.post(server_url).mock(side_effect=_open_handshake_responses)
+            router.get(
+                "https://mcp.example.com/.well-known/oauth-protected-resource"
+            ).mock(
+                return_value=httpx.Response(
+                    200,
+                    json={"resource": server_url, "authorization_servers": [as_url]},
+                )
+            )
+            router.get(
+                "https://as.example.com/.well-known/oauth-authorization-server"
+            ).mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "issuer": as_url,
+                        "authorization_endpoint": f"{as_url}/authorize",
+                        "token_endpoint": f"{as_url}/token",
+                        "registration_endpoint": f"{as_url}/register",
+                        "response_types_supported": ["code"],
+                        "code_challenge_methods_supported": ["S256"],
+                        "grant_types_supported": [
+                            "authorization_code",
+                            "refresh_token",
+                        ],
+                    },
+                )
+            )
+            router.post(f"{as_url}/register").mock(
+                return_value=httpx.Response(
+                    201,
+                    json={
+                        "client_id": "dcr-client-id",
+                        "redirect_uris": [f"http://127.0.0.1:{port}/callback"],
+                        "token_endpoint_auth_method": "none",
+                        "grant_types": ["authorization_code", "refresh_token"],
+                        "response_types": ["code"],
+                    },
+                )
+            )
+            router.post(f"{as_url}/token").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "access_token": "ACCESS_TOKEN",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "refresh_token": "REFRESH_TOKEN",
+                        "scope": "read",
+                    },
+                )
+            )
+            router.route(host="127.0.0.1").pass_through()
+
+            await perform_oauth_login(srv, on_url=on_url)
+
+        # The open handshake was probed first, the guarded method drew the
+        # challenge, and the authorized retry closed the flow.
+        assert probed_methods == ["initialize", "tools/list", "tools/list"]
+        storage = KeyringTokenStorage(alias="demo")
+        tokens = await storage.get_tokens()
+        assert tokens is not None
+        assert tokens.access_token == "ACCESS_TOKEN"
+
+        fp = await Fingerprint.load("demo")
+        assert fp is not None
+        assert fp == Fingerprint.compute(srv)
+
 
 def _mcp_responses() -> Callable[[httpx.Request], httpx.Response]:
     state = {"calls": 0}

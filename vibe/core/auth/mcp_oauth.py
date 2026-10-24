@@ -728,28 +728,44 @@ def _initialize_message() -> dict[str, object]:
     }
 
 
+def _tools_list_message() -> dict[str, object]:
+    return {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+
+
 async def _request_oauth_login(
     server: MCPHttp | MCPStreamableHttp,
     provider: OAuthClientProvider,
     declared_headers: Mapping[str, str],
 ) -> None:
+    # The probes walk from the handshake to the operations it guards. A
+    # server that requires authorization for every method answers the
+    # unauthenticated ``initialize`` itself, but the authorization spec
+    # also leaves a server free to keep the handshake open and protect
+    # only the requests behind it, and that server answers ``initialize``
+    # with 200 and the flow never starts. A read-only ``tools/list``
+    # draws the challenge those servers do issue, so the login probes it
+    # next and stops at the first request that produced a token.
+    probes = (_initialize_message(), _tools_list_message())
     async with VibeAsyncHTTPClient(
         auth=provider, timeout=_LOGIN_TIMEOUT_SECONDS, verify=build_ssl_context()
     ) as client:
         # A login has nothing to ask; it needs the 401 that starts the flow.
         # Streamable HTTP endpoints route on POST and answer a bare GET with
-        # 405 before looking at credentials, so only a real ``initialize``
-        # draws the challenge. Streamed because an authorized server answers
-        # with an event stream, and the login is done at the headers either way.
+        # 405 before looking at credentials, so only a real POST draws the
+        # challenge. Streamed because an authorized server answers with an
+        # event stream, and the login is done at the headers either way.
         #
         # Declared headers ride along for the same reason: this has to be the
         # request every other one to this url is, or a server that routes on
         # them need not answer with the challenge at all. ``Accept`` stays
         # ours -- the transport depends on it.
-        async with client.stream(
-            "POST",
-            server.url,
-            json=_initialize_message(),
-            headers={**declared_headers, "Accept": _MCP_ACCEPT},
-        ):
-            pass
+        for message in probes:
+            async with client.stream(
+                "POST",
+                server.url,
+                json=message,
+                headers={**declared_headers, "Accept": _MCP_ACCEPT},
+            ):
+                pass
+            if provider.context.current_tokens is not None:
+                return
