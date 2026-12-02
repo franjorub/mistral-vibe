@@ -6,8 +6,8 @@ use tokio::sync::mpsc;
 
 use super::clear::clear_history;
 use super::simple::{
-    add_text, copy_last_agent_message, help_text, read_log, reload_config, rename_session, whoami,
-    DATA_RETENTION_MESSAGE,
+    add_text, copy_last_agent_message, help_text, logout, read_log, reload_config, rename_session,
+    whoami, DATA_RETENTION_MESSAGE,
 };
 use super::stress;
 use super::submission::clear_and_remember;
@@ -78,6 +78,7 @@ pub(super) fn run_command(
             super::retry::start_retry(app, client, args);
         }
         "/whoami" => whoami(app, client),
+        "/logout" => logout(app, client),
         "/data-retention" => add_text(app, DATA_RETENTION_MESSAGE),
         "/stress" => {
             let args = command_args(value);

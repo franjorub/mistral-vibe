@@ -120,6 +120,7 @@ from vibe.app_server.review import (
 from vibe.utils.mcp import MCPAddTransport
 
 SERVER_METHODS: tuple[str, ...] = (
+    "account/logout",
     "account/read",
     "agents/install",
     "agents/list",
@@ -1783,6 +1784,14 @@ class SessionReadyReadResponse(ProtocolModel):
 class SessionReadyWaitResponse(ProtocolModel):
     ready: bool = True
     init_duration_ms: int | None = None
+
+
+class AccountLogoutParams(ProtocolModel):
+    session_id: str | None = None
+
+
+class AccountLogoutResponse(ProtocolModel):
+    signed_out: bool = True
 
 
 class AccountReadParams(ProtocolModel):

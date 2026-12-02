@@ -122,6 +122,8 @@ pub mod method {
     pub const BACKGROUND_PROCESS_OUTPUT: &str = "session/backgroundProcess/output";
     pub const IDENTITY_READ: &str = "identity/read";
     pub const ACCOUNT_READ: &str = "account/read";
+    /// Removes every stored Mistral credential, behind `/logout`.
+    pub const ACCOUNT_LOGOUT: &str = "account/logout";
     /// Redacted active-provider snapshot behind the `/status` section.
     pub const PROVIDER_AUTH_READ: &str = "providerAuth/read";
     /// MCP servers and workspace connectors browsed by `/mcp`.

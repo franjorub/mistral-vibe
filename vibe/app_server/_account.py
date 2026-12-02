@@ -10,6 +10,7 @@ from vibe.app_server._billing import (
     SubscriptionResult,
     default_billing_gateway,
 )
+from vibe.app_server._dispatch import RequestFailure
 from vibe.app_server.models import (
     AccountAction,
     AccountActionKind,
@@ -20,9 +21,11 @@ from vibe.app_server.models import (
     AccountStatus,
     AccountView,
 )
+from vibe.app_server.protocol import ProtocolErrorCode
 from vibe.core.config import DEFAULT_VIBE_BASE_URL, VibeConfigSchema
 from vibe.core.config._vibe_base_url import resolve_vibe_base_url
 from vibe.core.config.orchestrator import ConfigOrchestrator
+from vibe.core.paths import WHOAMI_CACHE_FILE
 from vibe.core.platform_auth import (
     PlatformCredentialFactory,
     PlatformCredentialProvider,
@@ -35,10 +38,14 @@ from vibe.core.platform_auth._mistral import (
 )
 from vibe.core.types import Backend
 from vibe.observability.logging import logger
+from vibe.setup.auth._auth_mechanism import clear_persisted_auth_mechanism
+from vibe.setup.auth._oidc_credentials import OidcCredentialStore
 from vibe.setup.auth.api_key_persistence import (
     apply_provider_to_config,
     apply_vibe_base_url,
+    remove_api_key,
 )
+from vibe.setup.auth.auth_state import assess_auth_state
 from vibe.setup.auth.whoami import (
     NO_PLAN_DATA,
     AccountGateway,
@@ -270,6 +277,40 @@ class AccountController:
                 provider_name=tenant_update.provider_name,
             )
         return view
+
+    async def sign_out(self) -> None:
+        """Remove every stored Mistral credential (``account/logout``).
+
+        Only vibe-owned storage is cleared: a keyring entry or the vibe home
+        env file. A key exported into the process environment belongs to the
+        user's shell, so sign-out refuses rather than claim success while the
+        credential is still live.
+        """
+        async with self._lock:
+            provider = self._agent_loop.config.provider
+            state = assess_auth_state(provider)
+            if not state.sign_out_available:
+                raise RequestFailure(
+                    ProtocolErrorCode.INVALID_REQUEST,
+                    f"Sign out is not available for auth state: {state.kind.value}",
+                )
+            remove_api_key(provider)
+            clear_persisted_auth_mechanism()
+            await OidcCredentialStore().clear()
+            self._clear_whoami_cache()
+            logger.info("Account signed out for env key %s", state.env_key)
+
+    @staticmethod
+    def _clear_whoami_cache() -> None:
+        """Drop the cached /whoami entry; a stale plan must not outlive the account."""
+        try:
+            WHOAMI_CACHE_FILE.path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning(
+                "Could not clear whoami cache %s: %s", WHOAMI_CACHE_FILE.path, exc
+            )
 
     async def _read(self) -> tuple[_TenantDomainUpdate | None, AccountView]:
         runtime_config = self._agent_loop.config

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
 import httpx
 from pydantic import ValidationError
 import pytest
@@ -16,7 +19,9 @@ from vibe.app_server._account import (
 )
 from vibe.app_server.models import AccountPlanKind, AccountView
 from vibe.app_server.protocol import AccountReadParams
+from vibe.core.config import DEFAULT_MISTRAL_API_ENV_KEY, ProviderConfig
 from vibe.core.platform_auth import ApiKeyPlatformCredentialProvider
+from vibe.setup.auth import AuthState, AuthStateKind
 
 
 @pytest.mark.asyncio
@@ -184,3 +189,87 @@ def test_key_preview_masks_all_but_the_last_four_chars() -> None:
     # Shorter than 4x the suffix length: showing it would exceed a quarter of the key.
     assert _key_preview("abcde") == "****"
     assert _key_preview("123456789abcdef") == "****"
+
+
+def _sign_out_host() -> MagicMock:
+    from vibe.core.types import Backend
+
+    provider = ProviderConfig(
+        name="mistral",
+        api_base="https://api.mistral.ai/v1",
+        api_key_env_var=DEFAULT_MISTRAL_API_ENV_KEY,
+        browser_auth_base_url="https://console.mistral.ai",
+        browser_auth_api_base_url="https://console.mistral.ai/api",
+        backend=Backend.MISTRAL,
+    )
+    return MagicMock(config=MagicMock(provider=provider))
+
+
+def _auth_state(kind: AuthStateKind, *, sign_out_available: bool) -> AuthState:
+    return AuthState(
+        kind=kind,
+        can_use_active_provider=True,
+        sign_out_available=sign_out_available,
+        env_key=DEFAULT_MISTRAL_API_ENV_KEY,
+    )
+
+
+@pytest.mark.asyncio
+async def test_sign_out_refuses_when_credentials_are_not_vibe_owned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vibe.app_server._account import AccountController
+    from vibe.app_server._dispatch import RequestFailure
+
+    host = _sign_out_host()
+    controller = AccountController(host)
+    monkeypatch.setattr(
+        "vibe.app_server._account.assess_auth_state",
+        lambda provider: _auth_state(
+            AuthStateKind.PROCESS_ENV, sign_out_available=False
+        ),
+    )
+    removed = MagicMock()
+    monkeypatch.setattr("vibe.app_server._account.remove_api_key", removed)
+
+    with pytest.raises(RequestFailure):
+        await controller.sign_out()
+
+    removed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sign_out_clears_every_vibe_owned_credential(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from vibe.app_server._account import AccountController
+
+    host = _sign_out_host()
+    controller = AccountController(host)
+    monkeypatch.setattr(
+        "vibe.app_server._account.assess_auth_state",
+        lambda provider: _auth_state(AuthStateKind.OS_KEYRING, sign_out_available=True),
+    )
+    removed = MagicMock()
+    cleared_mechanism = MagicMock()
+    oidc_clear = AsyncMock()
+    monkeypatch.setattr("vibe.app_server._account.remove_api_key", removed)
+    monkeypatch.setattr(
+        "vibe.app_server._account.clear_persisted_auth_mechanism", cleared_mechanism
+    )
+    monkeypatch.setattr(
+        "vibe.app_server._account.OidcCredentialStore",
+        MagicMock(return_value=MagicMock(clear=oidc_clear)),
+    )
+    cache_file = tmp_path / "whoami_cache.json"
+    cache_file.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        "vibe.app_server._account.WHOAMI_CACHE_FILE", MagicMock(path=cache_file)
+    )
+
+    await controller.sign_out()
+
+    removed.assert_called_once_with(host.config.provider)
+    cleared_mechanism.assert_called_once_with()
+    oidc_clear.assert_awaited_once()
+    assert not cache_file.exists()

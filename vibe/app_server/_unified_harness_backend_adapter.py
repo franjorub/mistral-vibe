@@ -769,6 +769,8 @@ from vibe.app_server.protocol import (
     SESSION_LIMIT_HOPS,
     SESSION_LIMIT_REPLY_PENDING,
     SESSION_LIMIT_STARTED_SESSIONS,
+    AccountLogoutParams,
+    AccountLogoutResponse,
     AccountReadParams,
     AccountReadResponse,
     AgentInstallParams,
@@ -11502,6 +11504,10 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                 params = validate_wire(AccountReadParams, raw_params)
                 self._require_session(params.session_id)
                 return AccountReadResponse(account=await self._read_account())
+            case "account/logout":
+                validate_wire(AccountLogoutParams, raw_params)
+                await self._account_controller.sign_out()
+                return AccountLogoutResponse()
             case "identity/read":
                 params = validate_wire(IdentityReadParams, raw_params)
                 self._require_session(params.session_id)
@@ -11555,7 +11561,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                 response = await self._dispatch_session_extension(method, raw_params)
             case _ if method.startswith("plugin/"):
                 return await self._dispatch_plugin(method, raw_params)
-            case "account/read" | "identity/read" | "providerAuth/read":
+            case "account/read" | "account/logout" | "identity/read" | "providerAuth/read":
                 response = await self._dispatch_session_reads(method, raw_params)
             case _ if method.startswith("loops/"):
                 response = await self._dispatch_scheduled_loops(method, raw_params)

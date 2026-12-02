@@ -224,6 +224,32 @@ pub(super) fn whoami(app: &mut App, client: &Arc<Client>) {
     });
 }
 
+/// Sign out of the Mistral account: `account/logout` removes the stored
+/// credentials (keyring entry, vibe home env file, OIDC bundle, whoami cache).
+pub(super) fn logout(app: &mut App, client: &Arc<Client>) {
+    let Some((session_id, tx)) = dispatch(app) else {
+        return;
+    };
+    let client = client.clone();
+    crate::work::spawn(async move {
+        let event = match client
+            .request_err(
+                method::ACCOUNT_LOGOUT,
+                serde_json::json!({"sessionId": session_id}),
+            )
+            .await
+        {
+            Ok(_) => CommandEvent::Result(
+                "Signed out of the Mistral account. Stored credentials were removed.\n\n\
+                 Restart Vibe to pick up the change; run `vibe --setup` (or start Vibe) to sign in again."
+                    .to_owned(),
+            ),
+            Err(error) => CommandEvent::Error(format!("Failed to sign out: {}", error.message)),
+        };
+        let _ = tx.try_send(event);
+    });
+}
+
 /// Display name: full name, else first name, else the email. The wire carries
 /// `firstName`/`lastName` only: the server's `IdentityView.name` is not serialized.
 fn identity_name(identity: &Value, email: Option<&str>) -> Option<String> {
