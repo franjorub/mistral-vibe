@@ -1334,6 +1334,13 @@ def _atomic_write_text(path: Path, content: str, encoding: str) -> None:
 
         if mode is not None:
             temporary_path.chmod(mode)
+        else:
+            # A new file keeps the normal POSIX default, 0o666 & ~umask, as a
+            # shell or editor would leave it; NamedTemporaryFile creates its
+            # file owner-only (gh #1338).
+            umask = os.umask(0o022)
+            os.umask(umask)
+            temporary_path.chmod(0o666 & ~umask)
         os.replace(temporary_path, path)
         temporary_path = None
     finally:
